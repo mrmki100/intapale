@@ -1,0 +1,104 @@
+name: Xray WebSocket Relay
+
+on:
+  workflow_dispatch:
+
+jobs:
+  proxy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+
+      - name: Update system
+        run: sudo apt update
+
+      - name: Install dependencies
+        run: |
+          sudo apt install -y curl unzip
+
+      - name: Install Xray
+        run: |
+          curl -L https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip -o xray.zip
+          unzip xray.zip
+          chmod +x xray
+          sudo mv xray /usr/local/bin/
+          sudo mv geosite.dat /usr/local/bin/
+          sudo mv geoip.dat /usr/local/bin/
+
+      - name: Generate UUID
+        id: uuid
+        run: |
+          UUID=$(cat /proc/sys/kernel/random/uuid)
+          echo "UUID=$UUID" >> $GITHUB_ENV
+          echo "UUID: $UUID"
+
+      - name: Create Xray config
+        run: |
+
+          cat <<EOF > config.json
+          {
+            "log": {
+              "loglevel": "warning"
+            },
+            "inbounds": [
+              {
+                "port": 8080,
+                "protocol": "vless",
+                "settings": {
+                  "clients": [
+                    {
+                      "id": "$UUID"
+                    }
+                  ],
+                  "decryption": "none"
+                },
+                "streamSettings": {
+                  "network": "ws",
+                  "wsSettings": {
+                    "path": "/ray"
+                  }
+                }
+              }
+            ],
+            "outbounds": [
+              {
+                "protocol": "freedom"
+              }
+            ]
+          }
+          EOF
+
+      - name: Start Xray
+        run: |
+          nohup xray run -config config.json > xray.log 2>&1 &
+
+      - name: Install cloudflared
+        run: |
+          wget https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared-linux-amd64
+          sudo mv cloudflared-linux-amd64 /usr/local/bin/cloudflared
+
+      - name: Start tunnel
+        run: |
+          nohup cloudflared tunnel --url http://localhost:8080 > tunnel.log 2>&1 &
+          sleep 15
+
+      - name: Show connection info
+        run: |
+          URL=$(grep -o 'https://[-0-9a-z]*\.trycloudflare.com' tunnel.log | head -n1)
+
+          echo "--------------------------------"
+          echo "SERVER: $URL"
+          echo "UUID: $UUID"
+          echo "PATH: /ray"
+          echo "PORT: 443"
+          echo "NETWORK: WebSocket"
+          echo "--------------------------------"
+
+      - name: Keep Alive
+        run: |
+          while true
+          do
+            sleep 300
+          done
